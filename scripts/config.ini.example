@@ -1,0 +1,10 @@
+[guard]
+# Real backing directory holding non-log brain files (original brain renamed to brain.backing)
+backing_dir=%USERPROFILE%\.gemini\antigravity\brain.backing
+
+# Virtual mount point exposed to Antigravity (must not pre-exist when mounting)
+mount_point=%USERPROFILE%\.gemini\antigravity\brain
+
+# Optional offload directory (e.g., an HDD path) for task-*.log files.
+# Leave empty to use Mode A (in-place prefix-diff append on backing_dir).
+offload_dir=

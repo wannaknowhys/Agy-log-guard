@@ -1,0 +1,84 @@
+@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+
+rem ============================================================
+rem Agy-log-guard System Service Uninstaller
+rem Stops/removes service, optionally merges offloaded logs back,
+rem restores brain.backing -> brain, and removes install directory.
+rem ============================================================
+
+set "SERVICE_NAME=AgyLogGuard"
+set "INSTALL_DIR=%ProgramFiles%\Agy-log-guard"
+set "CONFIG_INI=%INSTALL_DIR%\config.ini"
+
+net session >nul 2>&1
+if errorlevel 1 (
+    echo [uninstall] ERROR: Administrator privileges are required.
+    exit /b 1
+)
+
+tasklist /FI "IMAGENAME eq Antigravity.exe" 2>nul | find /I "Antigravity.exe" >nul
+if not errorlevel 1 (
+    echo [uninstall] ERROR: Antigravity.exe is running. Close it first and re-run.
+    exit /b 1
+)
+tasklist /FI "IMAGENAME eq language_server.exe" 2>nul | find /I "language_server.exe" >nul
+if not errorlevel 1 (
+    echo [uninstall] ERROR: language_server.exe is running. Close it first and re-run.
+    exit /b 1
+)
+
+set "BACKING_DIR="
+set "MOUNT_POINT="
+set "OFFLOAD_DIR="
+
+if exist "%CONFIG_INI%" (
+    for /f "usebackq tokens=1,* delims==" %%A in ("%CONFIG_INI%") do (
+        if /I "%%A"=="backing_dir" set "BACKING_DIR=%%B"
+        if /I "%%A"=="mount_point" set "MOUNT_POINT=%%B"
+        if /I "%%A"=="offload_dir" set "OFFLOAD_DIR=%%B"
+    )
+)
+
+rem 1. Stop and delete Windows service
+sc query "%SERVICE_NAME%" >nul 2>&1
+if not errorlevel 1 (
+    echo [uninstall] Stopping %SERVICE_NAME%...
+    sc stop "%SERVICE_NAME%" >nul 2>&1
+    timeout /t 2 /nobreak >nul
+    echo [uninstall] Deleting %SERVICE_NAME%...
+    sc delete "%SERVICE_NAME%" >nul 2>&1
+    timeout /t 1 /nobreak >nul
+)
+
+rem 2. Optionally merge offloaded task-*.log back into backing_dir
+if defined OFFLOAD_DIR if exist "!OFFLOAD_DIR!" if defined BACKING_DIR if exist "!BACKING_DIR!" (
+    set /p "MERGE_ANS=Merge offloaded task-*.log from !OFFLOAD_DIR! back into !BACKING_DIR!? [y/N]: "
+    if /I "!MERGE_ANS!"=="y" (
+        echo [uninstall] Merging offloaded logs...
+        robocopy "!OFFLOAD_DIR!" "!BACKING_DIR!" /E /XO /NFL /NDL /NJH /NJS >nul
+    )
+)
+
+rem 3. Restore backing_dir -> mount_point
+if defined BACKING_DIR if defined MOUNT_POINT (
+    if exist "!BACKING_DIR!" (
+        if not exist "!MOUNT_POINT!" (
+            echo [uninstall] Restoring "!BACKING_DIR!" -> "!MOUNT_POINT!"...
+            for %%I in ("!MOUNT_POINT!") do set "MOUNT_NAME=%%~nxI"
+            ren "!BACKING_DIR!" "!MOUNT_NAME!"
+            if errorlevel 1 (
+                echo [uninstall] WARNING: Could not rename "!BACKING_DIR!" back to "!MOUNT_POINT!".
+            )
+        ) else (
+            echo [uninstall] WARNING: "!MOUNT_POINT!" still exists; skipping automatic rename of "!BACKING_DIR!".
+        )
+    )
+)
+
+rem 4. Remove installed files (except self if running from %INSTALL_DIR%)
+if exist "%INSTALL_DIR%\agy-log-guard.exe" del /f /q "%INSTALL_DIR%\agy-log-guard.exe"
+if exist "%INSTALL_DIR%\config.ini" del /f /q "%INSTALL_DIR%\config.ini"
+
+echo [uninstall] Done. You may remove "%INSTALL_DIR%" if any script file remains.
+exit /b 0
