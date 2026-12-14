@@ -243,9 +243,10 @@ static NTSTATUS SvcStart(FSP_SERVICE *Service, ULONG argc, PWSTR *argv)
     volumeParams.CasePreservedNames = 1;
     volumeParams.UnicodeOnDisk = 1;
     volumeParams.PersistentAcls = 1;
-    volumeParams.PostCleanupWhenModifiedOnly = 0;
+    volumeParams.PostCleanupWhenModifiedOnly = 1;
     volumeParams.PassQueryDirectoryPattern = 1;
     volumeParams.FlushAndPurgeOnCleanup = 1;
+    volumeParams.UmFileContextIsUserContext2 = 1;
     wcscpy(volumeParams.FileSystemName, L"AgyLogGuard");
 
     st = FspFileSystemCreate(L"" FSP_FSCTL_DISK_DEVICE_NAME,
