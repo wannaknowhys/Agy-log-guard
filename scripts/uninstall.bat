@@ -16,17 +16,21 @@ if /I "%~1"=="--no-pause" set "NO_PAUSE=1"
 
 rem 1. Self-elevate via PowerShell UAC if not running as Administrator
 net session >nul 2>&1
+if errorlevel 1 goto :do_uac
+goto :is_admin
+
+:do_uac
+echo [uninstall] Requesting Administrator privileges via UAC...
+set "_AGY_SELF=%~f0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$q=[char]34; $c='/c ' + $q + $q + $env:_AGY_SELF + $q + $q; Start-Process -FilePath 'cmd.exe' -ArgumentList $c -Verb RunAs"
 if errorlevel 1 (
-    echo [uninstall] Requesting Administrator privileges via UAC...
-    set "_AGY_SELF=%~f0"
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:_AGY_SELF -Verb RunAs"
-    if errorlevel 1 (
-        echo [uninstall] ERROR: UAC elevation was cancelled or failed.
-        if "%NO_PAUSE%"=="0" pause
-        exit /b 1
-    )
-    exit /b 0
+    echo [uninstall] ERROR: UAC elevation was cancelled or failed.
+    if "%NO_PAUSE%"=="0" pause
+    exit /b 1
 )
+exit /b 0
+
+:is_admin
 
 tasklist /FI "IMAGENAME eq Antigravity.exe" 2>nul | find /I "Antigravity.exe" >nul
 if not errorlevel 1 (
