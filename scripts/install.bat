@@ -3,8 +3,9 @@ setlocal EnableExtensions EnableDelayedExpansion
 
 rem ============================================================
 rem Agy-log-guard System Service Installer
-rem Copies binary to %ProgramFiles%\Agy-log-guard, writes config.ini,
-rem renames brain to brain.backing, and registers auto-start service.
+rem Auto-elevates via PowerShell UAC, copies binary to
+rem %ProgramFiles%\Agy-log-guard, writes config.ini, renames
+rem brain to brain.backing, and registers auto-start service.
 rem ============================================================
 
 set "SERVICE_NAME=AgyLogGuard"
@@ -12,15 +13,40 @@ set "INSTALL_DIR=%ProgramFiles%\Agy-log-guard"
 set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
 set "NO_PAUSE=0"
-if /I "%~1"=="--no-pause" set "NO_PAUSE=1"
+set "TARGET_UPROF=%USERPROFILE%"
 
-rem 1. Require Administrator privileges
+:parse_args
+if "%~1"=="" goto :args_done
+if /I "%~1"=="--no-pause" (
+    set "NO_PAUSE=1"
+    shift
+    goto :parse_args
+)
+if /I "%~1"=="--user-profile" (
+    if not "%~2"=="" (
+        set "TARGET_UPROF=%~2"
+        shift
+    )
+    shift
+    goto :parse_args
+)
+shift
+goto :parse_args
+:args_done
+
+rem 1. Self-elevate via PowerShell UAC if not running as Administrator
 net session >nul 2>&1
 if errorlevel 1 (
-    echo [install] ERROR: Administrator privileges are required.
-    echo           Please right-click install.bat and select "Run as administrator".
-    set "EXIT_CODE=1"
-    goto :finish
+    echo [install] Requesting Administrator privileges via UAC...
+    set "_AGY_SELF=%~f0"
+    set "_AGY_UPROF=%TARGET_UPROF%"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$q=[char]34; Start-Process -FilePath $env:_AGY_SELF -ArgumentList '--user-profile', ($q + $env:_AGY_UPROF + $q) -Verb RunAs"
+    if errorlevel 1 (
+        echo [install] ERROR: UAC elevation was cancelled or failed.
+        if "%NO_PAUSE%"=="0" pause
+        exit /b 1
+    )
+    exit /b 0
 )
 
 rem 2. Locate built agy-log-guard.exe
@@ -56,8 +82,8 @@ if not errorlevel 1 (
     goto :finish
 )
 
-rem 5. Prompt for target brain path (defaults to current %USERPROFILE%)
-set "DEFAULT_BRAIN=%USERPROFILE%\.gemini\antigravity\brain"
+rem 5. Prompt for target brain path (defaults to invoking user's profile)
+set "DEFAULT_BRAIN=%TARGET_UPROF%\.gemini\antigravity\brain"
 echo.
 echo Detected Antigravity brain path:
 echo   !DEFAULT_BRAIN!
@@ -174,5 +200,10 @@ set "EXIT_CODE=0"
 
 :finish
 echo.
+if "%EXIT_CODE%"=="0" (
+    echo ================= INSTALLATION SUCCEEDED =================
+) else (
+    echo ================= INSTALLATION FAILED (code %EXIT_CODE%) =================
+)
 if "%NO_PAUSE%"=="0" pause
 exit /b %EXIT_CODE%

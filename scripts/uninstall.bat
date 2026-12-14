@@ -3,8 +3,9 @@ setlocal EnableExtensions EnableDelayedExpansion
 
 rem ============================================================
 rem Agy-log-guard System Service Uninstaller
-rem Stops/removes service, optionally merges offloaded logs back,
-rem restores brain.backing to brain, and removes install directory.
+rem Auto-elevates via PowerShell UAC, stops/removes service,
+rem optionally merges offloaded logs back, restores brain.backing
+rem to brain, and removes installed files.
 rem ============================================================
 
 set "SERVICE_NAME=AgyLogGuard"
@@ -13,11 +14,18 @@ set "CONFIG_INI=%INSTALL_DIR%\config.ini"
 set "NO_PAUSE=0"
 if /I "%~1"=="--no-pause" set "NO_PAUSE=1"
 
+rem 1. Self-elevate via PowerShell UAC if not running as Administrator
 net session >nul 2>&1
 if errorlevel 1 (
-    echo [uninstall] ERROR: Administrator privileges are required.
-    set "EXIT_CODE=1"
-    goto :finish
+    echo [uninstall] Requesting Administrator privileges via UAC...
+    set "_AGY_SELF=%~f0"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:_AGY_SELF -Verb RunAs"
+    if errorlevel 1 (
+        echo [uninstall] ERROR: UAC elevation was cancelled or failed.
+        if "%NO_PAUSE%"=="0" pause
+        exit /b 1
+    )
+    exit /b 0
 )
 
 tasklist /FI "IMAGENAME eq Antigravity.exe" 2>nul | find /I "Antigravity.exe" >nul
@@ -45,7 +53,7 @@ if exist "%CONFIG_INI%" (
     )
 )
 
-rem 1. Stop and delete Windows service
+rem 2. Stop and delete Windows service
 sc query "%SERVICE_NAME%" >nul 2>&1
 if not errorlevel 1 (
     echo [uninstall] Stopping %SERVICE_NAME%...
@@ -56,7 +64,7 @@ if not errorlevel 1 (
     timeout /t 1 /nobreak >nul
 )
 
-rem 2. Optionally merge offloaded task-*.log back into backing_dir
+rem 3. Optionally merge offloaded task-*.log back into backing_dir
 if defined OFFLOAD_DIR if exist "!OFFLOAD_DIR!" if defined BACKING_DIR if exist "!BACKING_DIR!" (
     set /p "MERGE_ANS=Merge offloaded task-*.log from !OFFLOAD_DIR! back into !BACKING_DIR!? [y/N]: "
     if /I "!MERGE_ANS!"=="y" (
@@ -65,7 +73,7 @@ if defined OFFLOAD_DIR if exist "!OFFLOAD_DIR!" if defined BACKING_DIR if exist 
     )
 )
 
-rem 3. Restore backing_dir to mount_point
+rem 4. Restore backing_dir to mount_point
 if defined BACKING_DIR if defined MOUNT_POINT (
     if exist "!BACKING_DIR!" (
         if not exist "!MOUNT_POINT!" (
@@ -81,7 +89,7 @@ if defined BACKING_DIR if defined MOUNT_POINT (
     )
 )
 
-rem 4. Remove installed files (except self if running from %INSTALL_DIR%)
+rem 5. Remove installed files (except self if running from %INSTALL_DIR%)
 if exist "%INSTALL_DIR%\agy-log-guard.exe" del /f /q "%INSTALL_DIR%\agy-log-guard.exe"
 if exist "%INSTALL_DIR%\config.ini" del /f /q "%INSTALL_DIR%\config.ini"
 
@@ -90,5 +98,10 @@ set "EXIT_CODE=0"
 
 :finish
 echo.
+if "%EXIT_CODE%"=="0" (
+    echo ================= UNINSTALL SUCCEEDED =================
+) else (
+    echo ================= UNINSTALL FAILED (code %EXIT_CODE%) =================
+)
 if "%NO_PAUSE%"=="0" pause
 exit /b %EXIT_CODE%
