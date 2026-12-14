@@ -4,28 +4,33 @@ setlocal EnableExtensions EnableDelayedExpansion
 rem ============================================================
 rem Agy-log-guard System Service Uninstaller
 rem Stops/removes service, optionally merges offloaded logs back,
-rem restores brain.backing -> brain, and removes install directory.
+rem restores brain.backing to brain, and removes install directory.
 rem ============================================================
 
 set "SERVICE_NAME=AgyLogGuard"
 set "INSTALL_DIR=%ProgramFiles%\Agy-log-guard"
 set "CONFIG_INI=%INSTALL_DIR%\config.ini"
+set "NO_PAUSE=0"
+if /I "%~1"=="--no-pause" set "NO_PAUSE=1"
 
 net session >nul 2>&1
 if errorlevel 1 (
     echo [uninstall] ERROR: Administrator privileges are required.
-    exit /b 1
+    set "EXIT_CODE=1"
+    goto :finish
 )
 
 tasklist /FI "IMAGENAME eq Antigravity.exe" 2>nul | find /I "Antigravity.exe" >nul
 if not errorlevel 1 (
     echo [uninstall] ERROR: Antigravity.exe is running. Close it first and re-run.
-    exit /b 1
+    set "EXIT_CODE=1"
+    goto :finish
 )
 tasklist /FI "IMAGENAME eq language_server.exe" 2>nul | find /I "language_server.exe" >nul
 if not errorlevel 1 (
     echo [uninstall] ERROR: language_server.exe is running. Close it first and re-run.
-    exit /b 1
+    set "EXIT_CODE=1"
+    goto :finish
 )
 
 set "BACKING_DIR="
@@ -60,11 +65,11 @@ if defined OFFLOAD_DIR if exist "!OFFLOAD_DIR!" if defined BACKING_DIR if exist 
     )
 )
 
-rem 3. Restore backing_dir -> mount_point
+rem 3. Restore backing_dir to mount_point
 if defined BACKING_DIR if defined MOUNT_POINT (
     if exist "!BACKING_DIR!" (
         if not exist "!MOUNT_POINT!" (
-            echo [uninstall] Restoring "!BACKING_DIR!" -> "!MOUNT_POINT!"...
+            echo [uninstall] Restoring "!BACKING_DIR!" to "!MOUNT_POINT!"...
             for %%I in ("!MOUNT_POINT!") do set "MOUNT_NAME=%%~nxI"
             ren "!BACKING_DIR!" "!MOUNT_NAME!"
             if errorlevel 1 (
@@ -81,4 +86,9 @@ if exist "%INSTALL_DIR%\agy-log-guard.exe" del /f /q "%INSTALL_DIR%\agy-log-guar
 if exist "%INSTALL_DIR%\config.ini" del /f /q "%INSTALL_DIR%\config.ini"
 
 echo [uninstall] Done. You may remove "%INSTALL_DIR%" if any script file remains.
-exit /b 0
+set "EXIT_CODE=0"
+
+:finish
+echo.
+if "%NO_PAUSE%"=="0" pause
+exit /b %EXIT_CODE%
