@@ -101,7 +101,7 @@ echo.
 if "%EXIT_CODE%"=="0" (
     echo ================= UNINSTALL SUCCEEDED =================
 ) else (
-    echo ================= UNINSTALL FAILED (code %EXIT_CODE%) =================
+    echo ================= UNINSTALL FAILED - code %EXIT_CODE% =================
 )
 if "%NO_PAUSE%"=="0" pause
 exit /b %EXIT_CODE%

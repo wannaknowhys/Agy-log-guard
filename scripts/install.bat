@@ -183,7 +183,7 @@ sc failure "%SERVICE_NAME%" reset= 86400 actions= restart/5000/restart/5000/rest
 echo [install] Starting service %SERVICE_NAME%...
 sc start "%SERVICE_NAME%" >nul
 if errorlevel 1 (
-    echo [install] ERROR: Service failed to start. Check Windows Event Viewer (Application log).
+    echo [install] ERROR: Service failed to start. Check Windows Event Viewer - Application log.
     set "EXIT_CODE=1"
     goto :finish
 )
@@ -203,7 +203,7 @@ echo.
 if "%EXIT_CODE%"=="0" (
     echo ================= INSTALLATION SUCCEEDED =================
 ) else (
-    echo ================= INSTALLATION FAILED (code %EXIT_CODE%) =================
+    echo ================= INSTALLATION FAILED - code %EXIT_CODE% =================
 )
 if "%NO_PAUSE%"=="0" pause
 exit /b %EXIT_CODE%
