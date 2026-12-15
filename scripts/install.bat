@@ -193,12 +193,13 @@ if errorlevel 1 (
 )
 
 timeout /t 2 /nobreak >nul
-if exist "!MOUNT_POINT!\.agy_log_guard_stats.txt" (
+type "!MOUNT_POINT!\.agy_log_guard_stats.txt" >nul 2>&1
+if not errorlevel 1 (
     echo.
     echo [install] SUCCESS! Mount verified. Live stats:
     type "!MOUNT_POINT!\.agy_log_guard_stats.txt"
 ) else (
-    echo [install] WARNING: Service started, but stats file was not immediately visible at "!MOUNT_POINT!\.agy_log_guard_stats.txt".
+    echo [install] WARNING: Service started, but stats file was not immediately readable at "!MOUNT_POINT!\.agy_log_guard_stats.txt".
 )
 set "EXIT_CODE=0"
 
