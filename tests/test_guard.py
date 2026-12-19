@@ -24,6 +24,7 @@ TEMP = ROOT / "temp"
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+ntdll = ctypes.WinDLL("ntdll")
 
 kernel32.CreateFileW.argtypes = [
     wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
@@ -66,17 +67,74 @@ advapi32.GetNamedSecurityInfoW.argtypes = [
 ]
 advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
 
+class LUID(ctypes.Structure):
+    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+class LUID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Luid", LUID), ("Attributes", wintypes.DWORD)]
+
+class TOKEN_PRIVILEGES(ctypes.Structure):
+    _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Privileges", LUID_AND_ATTRIBUTES * 1)]
+
+class UNICODE_STRING(ctypes.Structure):
+    _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT), ("Buffer", wintypes.LPWSTR)]
+
+class OBJECT_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [
+        ("Length", wintypes.ULONG),
+        ("RootDirectory", wintypes.HANDLE),
+        ("ObjectName", ctypes.POINTER(UNICODE_STRING)),
+        ("Attributes", wintypes.ULONG),
+        ("SecurityDescriptor", wintypes.LPVOID),
+        ("SecurityQualityOfService", wintypes.LPVOID),
+    ]
+
+class IO_STATUS_BLOCK(ctypes.Structure):
+    _fields_ = [("Status", ctypes.c_ssize_t), ("Information", ctypes.c_size_t)]
+
+advapi32.LookupPrivilegeValueW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(LUID)]
+advapi32.LookupPrivilegeValueW.restype = wintypes.BOOL
+advapi32.AdjustTokenPrivileges.argtypes = [
+    wintypes.HANDLE, wintypes.BOOL, ctypes.POINTER(TOKEN_PRIVILEGES),
+    wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID,
+]
+advapi32.AdjustTokenPrivileges.restype = wintypes.BOOL
+
+ntdll.RtlDosPathNameToNtPathName_U.argtypes = [
+    wintypes.LPCWSTR, ctypes.POINTER(UNICODE_STRING), ctypes.POINTER(wintypes.LPWSTR), wintypes.LPVOID,
+]
+ntdll.RtlDosPathNameToNtPathName_U.restype = wintypes.BOOLEAN
+ntdll.RtlFreeUnicodeString.argtypes = [ctypes.POINTER(UNICODE_STRING)]
+ntdll.RtlFreeUnicodeString.restype = None
+ntdll.NtCreateFile.argtypes = [
+    ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD, ctypes.POINTER(OBJECT_ATTRIBUTES),
+    ctypes.POINTER(IO_STATUS_BLOCK), ctypes.c_void_p, wintypes.ULONG, wintypes.ULONG,
+    wintypes.ULONG, wintypes.ULONG, wintypes.LPVOID, wintypes.ULONG,
+]
+ntdll.NtCreateFile.restype = ctypes.c_long
+
 INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
 GENERIC_WRITE = 0x40000000
 FILE_SHARE_ALL = 0x01 | 0x02 | 0x04
 CREATE_ALWAYS = 2
 CREATE_NEW = 1
 FILE_ATTRIBUTE_READONLY = 0x01
+FILE_ATTRIBUTE_DIRECTORY = 0x10
 FILE_ATTRIBUTE_NORMAL = 0x80
+FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 TOKEN_QUERY = 0x0008
+TOKEN_ADJUST_PRIVILEGES = 0x0020
+SE_PRIVILEGE_ENABLED = 0x00000002
 TOKEN_USER_CLASS = 1
 OWNER_SECURITY_INFORMATION = 0x00000001
 SE_FILE_OBJECT = 1
+OBJ_CASE_INSENSITIVE = 0x00000040
+FILE_CREATE = 0x00000002
+FILE_DIRECTORY_FILE = 0x00000001
+FILE_OPEN_FOR_BACKUP_INTENT = 0x00004000
+FILE_LIST_DIRECTORY = 0x0001
+FILE_READ_ATTRIBUTES = 0x0080
+SYNCHRONIZE = 0x00100000
 
 
 class SECURITY_ATTRIBUTES(ctypes.Structure):
@@ -114,6 +172,58 @@ def get_current_user_sid() -> str:
             kernel32.LocalFree(sid_ptr)
     finally:
         kernel32.CloseHandle(tok)
+
+
+def enable_privilege(name: str) -> bool:
+    tok = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(
+        kernel32.GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, ctypes.byref(tok)
+    ):
+        return False
+    try:
+        luid = LUID()
+        if not advapi32.LookupPrivilegeValueW(None, name, ctypes.byref(luid)):
+            return False
+        tp = TOKEN_PRIVILEGES()
+        tp.PrivilegeCount = 1
+        tp.Privileges[0].Luid = luid
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED
+        ctypes.set_last_error(0)
+        ok = advapi32.AdjustTokenPrivileges(tok, False, ctypes.byref(tp), ctypes.sizeof(tp), None, None)
+        return bool(ok) and ctypes.get_last_error() == 0
+    finally:
+        kernel32.CloseHandle(tok)
+
+
+def nt_create_dir_with_sd(path: str, psd: wintypes.LPVOID) -> int:
+    nt_name = UNICODE_STRING()
+    if not ntdll.RtlDosPathNameToNtPathName_U(path, ctypes.byref(nt_name), None, None):
+        raise RuntimeError(f"RtlDosPathNameToNtPathName_U failed for {path}")
+    try:
+        oa = OBJECT_ATTRIBUTES(
+            ctypes.sizeof(OBJECT_ATTRIBUTES), None, ctypes.pointer(nt_name),
+            OBJ_CASE_INSENSITIVE, psd, None,
+        )
+        iosb = IO_STATUS_BLOCK()
+        h = wintypes.HANDLE()
+        status = ntdll.NtCreateFile(
+            ctypes.byref(h),
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            ctypes.byref(oa),
+            ctypes.byref(iosb),
+            None,
+            FILE_ATTRIBUTE_DIRECTORY,
+            FILE_SHARE_ALL,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
+            None,
+            0,
+        )
+        if status >= 0:
+            kernel32.CloseHandle(h)
+        return status & 0xFFFFFFFF
+    finally:
+        ntdll.RtlFreeUnicodeString(ctypes.byref(nt_name))
 
 
 def get_owner_sid(path: str) -> str:
@@ -274,14 +384,17 @@ def test_mode_a() -> None:
         assert int(st3["truncations_committed"]) >= 1
         print("  [PASS] Shorter overwrite committed real truncation")
 
-        # 7. Explicit SecurityDescriptor on CreateDirectoryW & CreateFileW
+        # 7. Explicit SecurityDescriptor on CreateDirectoryW/NtCreateFile & CreateFileW
         user_sid = get_current_user_sid()
         is_admin = bool(shell32.IsUserAnAdmin())
-        owners_to_test = [user_sid]
+        owners_to_test: list[tuple[str, bool]] = [(user_sid, False), (user_sid, True)]
         if is_admin:
-            # Cross-SID owner (LocalSystem) strictly exercises SeRestorePrivilege
-            owners_to_test.append("S-1-5-18")
-        for idx, owner_sid in enumerate(owners_to_test):
+            # Plain CreateDirectoryW with Administrators group owner, plus cross-SID SYSTEM
+            # owner with backup intent + SeRestorePrivilege (exercises NtCreateFile path end-to-end).
+            owners_to_test.append(("S-1-5-32-544", False))
+            if enable_privilege("SeRestorePrivilege") and enable_privilege("SeBackupPrivilege"):
+                owners_to_test.append(("S-1-5-18", True))
+        for idx, (owner_sid, use_backup_intent) in enumerate(owners_to_test):
             sddl = f"O:{owner_sid}D:(A;OICI;FA;;;{user_sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
             psd = wintypes.LPVOID()
             sd_len = wintypes.DWORD(0)
@@ -292,13 +405,18 @@ def test_mode_a() -> None:
             try:
                 sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), psd, False)
                 sd_dir = mount / f"sd_dir_{idx}"
-                assert kernel32.CreateDirectoryW(str(sd_dir), ctypes.byref(sa)), (
-                    f"CreateDirectoryW with SD ({owner_sid}) failed: {ctypes.get_last_error()}"
-                )
+                if use_backup_intent:
+                    st_nt = nt_create_dir_with_sd(str(sd_dir), psd)
+                    assert st_nt == 0, f"NtCreateFile dir with SD ({owner_sid}) failed: 0x{st_nt:08X}"
+                else:
+                    assert kernel32.CreateDirectoryW(str(sd_dir), ctypes.byref(sa)), (
+                        f"CreateDirectoryW with SD ({owner_sid}) failed: {ctypes.get_last_error()}"
+                    )
                 sd_file = sd_dir / "owned.txt"
+                file_flags = FILE_ATTRIBUTE_NORMAL | (FILE_FLAG_BACKUP_SEMANTICS if use_backup_intent else 0)
                 hf = kernel32.CreateFileW(
                     str(sd_file), GENERIC_WRITE, FILE_SHARE_ALL, ctypes.byref(sa),
-                    CREATE_NEW, FILE_ATTRIBUTE_NORMAL, None,
+                    CREATE_NEW, file_flags, None,
                 )
                 assert hf != INVALID_HANDLE_VALUE, (
                     f"CreateFileW with SD ({owner_sid}) failed: {ctypes.get_last_error()}"
@@ -313,7 +431,7 @@ def test_mode_a() -> None:
                 assert actual_file_owner == owner_sid, f"File owner mismatch: {actual_file_owner} != {owner_sid}"
             finally:
                 kernel32.LocalFree(psd)
-        print(f"  [PASS] Explicit SecurityDescriptor preserved on CreateDirectoryW/CreateFileW (admin={is_admin})")
+        print(f"  [PASS] Explicit SecurityDescriptor preserved on dir/file create (owners={[o for o, _ in owners_to_test]})")
 
         # 8. PendingTruncate consistency (same-handle read, concurrent reader, dir listing, sparse gap, write-only)
         log9 = mount / "conv1" / ".system_generated" / "tasks" / "task-9.log"
