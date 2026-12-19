@@ -43,7 +43,9 @@ goto :is_admin
 echo [install] Requesting Administrator privileges via UAC...
 set "_AGY_SELF=%~f0"
 set "_AGY_UPROF=%TARGET_UPROF%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$q=[char]34; $c='/c ' + $q + $q + $env:_AGY_SELF + $q + ' --user-profile ' + $q + $env:_AGY_UPROF + $q + $q; Start-Process -FilePath 'cmd.exe' -ArgumentList $c -Verb RunAs"
+set "_AGY_NOPAUSE="
+if "%NO_PAUSE%"=="1" set "_AGY_NOPAUSE= --no-pause"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$q=[char]34; $c='/c ' + $q + $q + $env:_AGY_SELF + $q + ' --user-profile ' + $q + $env:_AGY_UPROF + $q + $env:_AGY_NOPAUSE + $q; Start-Process -FilePath 'cmd.exe' -ArgumentList $c -Verb RunAs"
 if errorlevel 1 (
     echo [install] ERROR: UAC elevation was cancelled or failed.
     if "%NO_PAUSE%"=="0" pause
@@ -108,15 +110,20 @@ if defined OFFLOAD_DIR (
     if "!OFFLOAD_DIR:~-1!"=="\" set "OFFLOAD_DIR=!OFFLOAD_DIR:~0,-1!"
 )
 
-rem 6. Stop existing service if upgrading
+rem 6. Stop existing service if upgrading and wait until STOPPED
 sc query "%SERVICE_NAME%" >nul 2>&1
-if not errorlevel 1 (
-    echo [install] Stopping existing %SERVICE_NAME% service...
-    sc stop "%SERVICE_NAME%" >nul 2>&1
-    timeout /t 2 /nobreak >nul
-    sc delete "%SERVICE_NAME%" >nul 2>&1
-    timeout /t 1 /nobreak >nul
+if errorlevel 1 goto :upgrade_done
+echo [install] Stopping existing %SERVICE_NAME% service...
+sc stop "%SERVICE_NAME%" >nul 2>&1
+for /L %%W in (1,1,15) do (
+    sc query "%SERVICE_NAME%" | find "STOPPED" >nul 2>&1
+    if not errorlevel 1 goto :upgrade_stopped
+    ping -n 2 127.0.0.1 >nul
 )
+:upgrade_stopped
+sc delete "%SERVICE_NAME%" >nul 2>&1
+ping -n 2 127.0.0.1 >nul
+:upgrade_done
 
 rem 7. Prepare brain -> brain.backing safely
 if not exist "!BACKING_DIR!" (
@@ -192,9 +199,18 @@ if errorlevel 1 (
     goto :finish
 )
 
-timeout /t 2 /nobreak >nul
-type "!MOUNT_POINT!\.agy_log_guard_stats.txt" >nul 2>&1
-if not errorlevel 1 (
+set "MOUNT_OK=0"
+for /L %%W in (1,1,10) do (
+    type "!MOUNT_POINT!\.agy_log_guard_stats.txt" >nul 2>&1
+    if not errorlevel 1 (
+        set "MOUNT_OK=1"
+        goto :mount_verified
+    )
+    ping -n 2 127.0.0.1 >nul
+)
+
+:mount_verified
+if "!MOUNT_OK!"=="1" (
     echo.
     echo [install] SUCCESS! Mount verified. Live stats:
     type "!MOUNT_POINT!\.agy_log_guard_stats.txt"

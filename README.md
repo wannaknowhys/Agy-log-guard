@@ -61,6 +61,10 @@ type "%USERPROFILE%\.gemini\antigravity\brain\.agy_log_guard_stats.txt"
 
 Close Antigravity and run `%ProgramFiles%\Agy-log-guard\uninstall.bat` as administrator to stop the service, optionally merge offloaded logs back, and restore `brain.backing` to `brain`.
 
+## Known Limitations
+
+- Directory mount points created by WinFsp without Windows Mount Manager registration cause `GetFinalPathNameByHandleW(..., VOLUME_NAME_DOS | VOLUME_NAME_GUID)` (and APIs built on it such as Python's `pathlib.Path.resolve()` or `os.path.realpath()`) to fail with `ERROR_UNRECOGNIZED_VOLUME` (WinError 1005), even though regular file reads, writes, and directory listings work normally.
+
 ## License
 
 [MIT](LICENSE)
