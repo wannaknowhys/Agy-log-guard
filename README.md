@@ -61,9 +61,10 @@ type "%USERPROFILE%\.gemini\antigravity\brain\.agy_log_guard_stats.txt"
 
 Close Antigravity and run `%ProgramFiles%\Agy-log-guard\uninstall.bat` as administrator to stop the service, optionally merge offloaded logs back, and restore `brain.backing` to `brain`.
 
-## Known Limitations
+## Notes
 
-- Directory mount points created by WinFsp without Windows Mount Manager registration cause `GetFinalPathNameByHandleW(..., VOLUME_NAME_DOS | VOLUME_NAME_GUID)` (and APIs built on it such as Python's `pathlib.Path.resolve()` or `os.path.realpath()`) to fail with `ERROR_UNRECOGNIZED_VOLUME` (WinError 1005), even though regular file reads, writes, and directory listings work normally.
+- When running as Administrator or as the `AgyLogGuard` Windows Service (`LocalSystem`), `agy-log-guard` automatically registers directory mount points through the Windows Mount Manager (`\\.\<mount_point>`) and preserves NTFS filename casing via `NormalizedName`. This keeps `GetFinalPathNameByHandleW(..., VOLUME_NAME_DOS | VOLUME_NAME_GUID)`, Python `pathlib.Path.resolve()`, and `os.path.realpath()` working without adding an extra drive letter.
+- In non-elevated console mode (`mountmgr=auto`), Mount Manager returns `STATUS_ACCESS_DENIED` and `agy-log-guard` falls back to a standard WinFsp directory mount with a warning. Pass `--mountmgr` (or `mountmgr=1` in `config.ini`) to make Mount Manager mandatory, or `--no-mountmgr` (`mountmgr=0`) to disable it.
 
 ## License
 

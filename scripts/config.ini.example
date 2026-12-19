@@ -8,3 +8,8 @@ mount_point=%USERPROFILE%\.gemini\antigravity\brain
 # Optional offload directory (e.g., an HDD path) for task-*.log files.
 # Leave empty to use Mode A (in-place prefix-diff append on backing_dir).
 offload_dir=
+
+# Windows Mount Manager mode: auto (default), 1 (require), or 0 (disable).
+# Service mode (LocalSystem) registers via \\.\<mount_point> automatically so
+# GetFinalPathNameByHandleW, os.path.realpath(), and Path.resolve() succeed.
+mountmgr=auto

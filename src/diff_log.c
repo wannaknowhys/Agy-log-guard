@@ -931,6 +931,7 @@ VOID AgyFormatStatsText(const AGY_FS *Fs, char *Buf, SIZE_T Cap, SIZE_T *OutLen)
     int n = _snprintf(Buf, Cap,
         "Agy-log-guard runtime statistics\r\n"
         "mode=%s\r\n"
+        "mountmgr=%d\r\n"
         "overwrites_intercepted=%lld\r\n"
         "logical_write_bytes=%lld\r\n"
         "actual_disk_write_bytes=%lld\r\n"
@@ -939,6 +940,7 @@ VOID AgyFormatStatsText(const AGY_FS *Fs, char *Buf, SIZE_T Cap, SIZE_T *OutLen)
         "fallback_rewrites=%lld\r\n"
         "truncations_committed=%lld\r\n",
         Fs->Config.HasOffload ? "offload_hdd_merged" : "in_place_prefix_diff",
+        Fs->UsingMountMgr ? 1 : 0,
         (long long)intercepted,
         (long long)logical,
         (long long)actual,

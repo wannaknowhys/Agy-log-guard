@@ -338,6 +338,19 @@ def test_mode_a() -> None:
         assert attrs != 0xFFFFFFFF
         assert (attrs & FILE_ATTRIBUTE_READONLY) != 0
         assert (attrs & FILE_ATTRIBUTE_NORMAL) == 0
+        is_admin = bool(shell32.IsUserAnAdmin())
+        st0 = read_stats(mount)
+        if is_admin:
+            assert st0["mountmgr"] == "1", f"Expected mountmgr=1 when elevated, got {st0}"
+            mixed = mount / "MixedCaseCheck.txt"
+            mixed.write_text("case check", encoding="utf-8")
+            resolved = os.path.realpath(mixed)
+            assert resolved.endswith("\\MixedCaseCheck.txt"), f"Expected preserved casing, got {resolved!r}"
+            assert str(mixed.resolve()).endswith("\\MixedCaseCheck.txt")
+            print(f"  [PASS] Mount Manager active (mountmgr=1) & realpath/resolve preserved casing: {resolved}")
+        else:
+            assert st0["mountmgr"] == "0", f"Expected mountmgr=0 when non-elevated, got {st0}"
+            print("  [PASS] Non-elevated console fallback active (mountmgr=0)")
         print(f"  [PASS] Stats file attributes clean (0x{attrs:X})")
 
         # 3. Normal non-log file passthrough

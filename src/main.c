@@ -11,11 +11,13 @@ static VOID PrintUsage(VOID)
         L"  agy-log-guard.exe -b <backing_dir> -m <mount_point> [-o <offload_dir>] [-d]\n"
         L"\n"
         L"Options:\n"
-        L"  -c <path>   Path to config.ini (default: config.ini next to executable)\n"
-        L"  -b <dir>    Real backing directory (e.g. brain.backing)\n"
-        L"  -m <dir>    Mount point path (must not pre-exist; preempted dirs are auto-merged)\n"
-        L"  -o <dir>    Optional offload directory (e.g. HDD path for task-*.log)\n"
-        L"  -d          Enable WinFsp debug logging to stderr\n");
+        L"  -c <path>      Path to config.ini (default: config.ini next to executable)\n"
+        L"  -b <dir>       Real backing directory (e.g. brain.backing)\n"
+        L"  -m <dir>       Mount point path (must not pre-exist; preempted dirs are auto-merged)\n"
+        L"  -o <dir>       Optional offload directory (e.g. HDD path for task-*.log)\n"
+        L"  --mountmgr     Require Windows Mount Manager registration (needed for GetFinalPathNameByHandleW)\n"
+        L"  --no-mountmgr  Disable Windows Mount Manager registration\n"
+        L"  -d             Enable WinFsp debug logging to stderr\n");
 }
 
 static VOID FreeConfig(AGY_CONFIG *Cfg)
@@ -246,9 +248,10 @@ static BOOL LoadConfigFromIni(PCWSTR IniPath, AGY_CONFIG *Cfg)
         return FALSE;
     }
 
-    PWSTR rawBacking = ReadIniStringAlloc(extIni, L"guard", L"backing_dir");
-    PWSTR rawMount   = ReadIniStringAlloc(extIni, L"guard", L"mount_point");
-    PWSTR rawOffload = ReadIniStringAlloc(extIni, L"guard", L"offload_dir");
+    PWSTR rawBacking  = ReadIniStringAlloc(extIni, L"guard", L"backing_dir");
+    PWSTR rawMount    = ReadIniStringAlloc(extIni, L"guard", L"mount_point");
+    PWSTR rawOffload  = ReadIniStringAlloc(extIni, L"guard", L"offload_dir");
+    PWSTR rawMountMgr = ReadIniStringAlloc(extIni, L"guard", L"mountmgr");
     free(extIni);
 
     if (rawBacking && rawBacking[0]) {
@@ -263,16 +266,28 @@ static BOOL LoadConfigFromIni(PCWSTR IniPath, AGY_CONFIG *Cfg)
         free(Cfg->OffloadDir);
         Cfg->OffloadDir = ExpandEnvAlloc(rawOffload);
     }
+    if (rawMountMgr && rawMountMgr[0]) {
+        if (_wcsicmp(rawMountMgr, L"1") == 0 || _wcsicmp(rawMountMgr, L"true") == 0 ||
+            _wcsicmp(rawMountMgr, L"yes") == 0)
+            Cfg->MountMgrMode = 1;
+        else if (_wcsicmp(rawMountMgr, L"0") == 0 || _wcsicmp(rawMountMgr, L"false") == 0 ||
+                 _wcsicmp(rawMountMgr, L"no") == 0)
+            Cfg->MountMgrMode = 0;
+        else
+            Cfg->MountMgrMode = -1;
+    }
 
     free(rawBacking);
     free(rawMount);
     free(rawOffload);
+    free(rawMountMgr);
     return TRUE;
 }
 
 static BOOL ParseArgsAndConfig(int argc, wchar_t **argv, AGY_CONFIG *Cfg)
 {
     ZeroMemory(Cfg, sizeof(*Cfg));
+    Cfg->MountMgrMode = -1;
     PWSTR iniPath = NULL;
 
     for (int i = 1; i < argc; i++) {
@@ -288,6 +303,10 @@ static BOOL ParseArgsAndConfig(int argc, wchar_t **argv, AGY_CONFIG *Cfg)
         } else if ((wcscmp(argv[i], L"-o") == 0 || wcscmp(argv[i], L"--offload") == 0) && i + 1 < argc) {
             free(Cfg->OffloadDir);
             Cfg->OffloadDir = ExpandEnvAlloc(argv[++i]);
+        } else if (wcscmp(argv[i], L"--mountmgr") == 0) {
+            Cfg->MountMgrMode = 1;
+        } else if (wcscmp(argv[i], L"--no-mountmgr") == 0) {
+            Cfg->MountMgrMode = 0;
         } else if (wcscmp(argv[i], L"-d") == 0 || wcscmp(argv[i], L"--debug") == 0) {
             Cfg->DebugLog = TRUE;
         } else if (wcscmp(argv[i], L"-h") == 0 || wcscmp(argv[i], L"--help") == 0) {
@@ -341,6 +360,19 @@ static BOOL ParseArgsAndConfig(int argc, wchar_t **argv, AGY_CONFIG *Cfg)
     if (!Cfg->BackingDir || !Cfg->MountPoint || !Cfg->OffloadDir) {
         FspServiceLog(EVENTLOG_ERROR_TYPE, L"Out of memory or missing configuration.");
         return FALSE;
+    }
+
+    /*
+     * Normalize an explicit \\.\ prefix so preempted-directory recovery always
+     * operates on the plain Win32 path while remembering that MountMgr is required.
+     */
+    if (wcsncmp(Cfg->MountPoint, L"\\\\.\\", 4) == 0) {
+        PWSTR stripped = AgyDupWideStr(Cfg->MountPoint + 4);
+        if (!stripped)
+            return FALSE;
+        free(Cfg->MountPoint);
+        Cfg->MountPoint = stripped;
+        Cfg->MountMgrMode = 1;
     }
 
     AgyStripTrailingSlash(Cfg->BackingDir);
@@ -454,10 +486,48 @@ static NTSTATUS SvcStart(FSP_SERVICE *Service, ULONG argc, PWSTR *argv)
     if (fs->Config.DebugLog)
         FspFileSystemSetDebugLog(fs->FileSystem, (UINT32)-1);
 
-    st = FspFileSystemSetMountPoint(fs->FileSystem, fs->Config.MountPoint);
+    /*
+     * Register via Windows Mount Manager (\\.\<mount_point>) so APIs like
+     * GetFinalPathNameByHandleW(..., VOLUME_NAME_DOS | VOLUME_NAME_GUID),
+     * os.path.realpath(), and Path.resolve() succeed without ERROR_UNRECOGNIZED_VOLUME.
+     * In auto mode outside SCM (e.g. non-elevated dev tests), fall back with a warning
+     * if Mount Manager rejects with STATUS_ACCESS_DENIED.
+     */
+    BOOL isScmService = (Service->StatusHandle != NULL);
+    BOOL tryMountMgr = (fs->Config.MountMgrMode != 0);
+    fs->UsingMountMgr = FALSE;
+
+    if (tryMountMgr) {
+        PCWSTR baseMp = fs->Config.MountPoint;
+        if (wcsncmp(baseMp, L"\\\\?\\", 4) == 0)
+            baseMp += 4;
+        SIZE_T mmLen = 4 + wcslen(baseMp) + 1;
+        PWSTR mmMount = (PWSTR)malloc(mmLen * sizeof(WCHAR));
+        if (!mmMount) {
+            DestroyFs(fs);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        wcscpy(mmMount, L"\\\\.\\");
+        wcscat(mmMount, baseMp);
+
+        st = FspFileSystemSetMountPoint(fs->FileSystem, mmMount);
+        if (NT_SUCCESS(st)) {
+            fs->UsingMountMgr = TRUE;
+        } else if (st == STATUS_ACCESS_DENIED && fs->Config.MountMgrMode == -1 && !isScmService) {
+            FspServiceLog(EVENTLOG_WARNING_TYPE,
+                          L"Mount Manager registration denied for '%s' (non-elevated console mode); "
+                          L"falling back to non-MountMgr mount (GetFinalPathNameByHandleW may return error 1005).",
+                          fs->Config.MountPoint);
+            st = FspFileSystemSetMountPoint(fs->FileSystem, fs->Config.MountPoint);
+        }
+        free(mmMount);
+    } else {
+        st = FspFileSystemSetMountPoint(fs->FileSystem, fs->Config.MountPoint);
+    }
+
     if (!NT_SUCCESS(st)) {
-        FspServiceLog(EVENTLOG_ERROR_TYPE, L"FspFileSystemSetMountPoint('%s') failed (status=0x%08X)",
-                      fs->Config.MountPoint, (unsigned)st);
+        FspServiceLog(EVENTLOG_ERROR_TYPE, L"FspFileSystemSetMountPoint('%s', mountmgr=%d) failed (status=0x%08X)",
+                      fs->Config.MountPoint, tryMountMgr ? 1 : 0, (unsigned)st);
         DestroyFs(fs);
         return st;
     }
@@ -471,12 +541,13 @@ static NTSTATUS SvcStart(FSP_SERVICE *Service, ULONG argc, PWSTR *argv)
 
     Service->UserContext = fs;
     FspServiceLog(EVENTLOG_INFORMATION_TYPE,
-                  L"AgyLogGuard mounted '%s' -> backing='%s' offload='%s' (backup=%d, restore=%d)",
+                  L"AgyLogGuard mounted '%s' -> backing='%s' offload='%s' (backup=%d, restore=%d, mountmgr=%d)",
                   fs->Config.MountPoint,
                   fs->Config.BackingDir,
                   fs->Config.HasOffload ? fs->Config.OffloadDir : L"(none)",
                   fs->HasBackupPrivilege ? 1 : 0,
-                  fs->HasRestorePrivilege ? 1 : 0);
+                  fs->HasRestorePrivilege ? 1 : 0,
+                  fs->UsingMountMgr ? 1 : 0);
     return STATUS_SUCCESS;
 }
 

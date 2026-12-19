@@ -61,9 +61,10 @@ type "%USERPROFILE%\.gemini\antigravity\brain\.agy_log_guard_stats.txt"
 
 关闭 Antigravity 后，以管理员身份运行 `%ProgramFiles%\Agy-log-guard\uninstall.bat`，即可停止并移除服务、按需合并回 Offload 日志，并将 `brain.backing` 无损还原为 `brain`。
 
-## 已知限制
+## 说明
 
-- WinFsp 在未注册到 Windows Mount Manager 的情况下创建目录挂载点时，`GetFinalPathNameByHandleW(..., VOLUME_NAME_DOS | VOLUME_NAME_GUID)`（以及依赖它的 Python `pathlib.Path.resolve()` / `os.path.realpath()` 等 API）会返回 `ERROR_UNRECOGNIZED_VOLUME`（WinError 1005），但常规文件读写与目录枚举不受影响。
+- 以管理员身份或系统服务 `AgyLogGuard`（`LocalSystem`）运行时，`agy-log-guard` 会自动通过 Windows Mount Manager（`\\.\<mount_point>`）注册目录挂载点，并通过 `NormalizedName` 保留 NTFS 原始文件名大小写；`GetFinalPathNameByHandleW(..., VOLUME_NAME_DOS | VOLUME_NAME_GUID)`、Python `pathlib.Path.resolve()` 和 `os.path.realpath()` 均可正常工作，且无需额外盘符。
+- 在非提权控制台模式下（`mountmgr=auto`），Mount Manager 会返回 `STATUS_ACCESS_DENIED`，程序将打印警告并回退到普通 WinFsp 目录挂载。可通过 `--mountmgr`（或 `config.ini` 中 `mountmgr=1`）强制要求 Mount Manager，或用 `--no-mountmgr`（`mountmgr=0`）显式关闭。
 
 ## 开源协议
 

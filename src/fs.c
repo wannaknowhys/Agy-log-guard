@@ -68,6 +68,59 @@ static VOID PopulateFileInfoFromByHandle(const BY_HANDLE_FILE_INFORMATION *bh,
     FileInfo->HardLinks      = 0;
 }
 
+static VOID ApplyNormalizedName(HANDLE Handle, PCWSTR RelPath, FSP_FSCTL_FILE_INFO *FileInfo)
+{
+    if (!FileInfo || !RelPath)
+        return;
+
+    FSP_FSCTL_OPEN_FILE_INFO *openInfo = FspFileSystemGetOpenFileInfo(FileInfo);
+    if (!openInfo->NormalizedName || openInfo->NormalizedNameSize == 0)
+        return;
+
+    SIZE_T relLen = wcslen(RelPath);
+    if (relLen == 0)
+        return;
+
+    if (relLen == 1 && RelPath[0] == L'\\') {
+        if (openInfo->NormalizedNameSize >= sizeof(WCHAR)) {
+            openInfo->NormalizedName[0] = L'\\';
+            openInfo->NormalizedNameSize = sizeof(WCHAR);
+        }
+        return;
+    }
+
+    if (Handle == INVALID_HANDLE_VALUE || Handle == NULL) {
+        SIZE_T bytes = relLen * sizeof(WCHAR);
+        if (bytes <= openInfo->NormalizedNameSize) {
+            wmemcpy(openInfo->NormalizedName, RelPath, relLen);
+            openInfo->NormalizedNameSize = (UINT16)bytes;
+        }
+        return;
+    }
+
+    DWORD needed = GetFinalPathNameByHandleW(Handle, NULL, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_NONE);
+    if (needed == 0 || needed < relLen)
+        return;
+
+    PWSTR finalPath = (PWSTR)malloc(((SIZE_T)needed + 1) * sizeof(WCHAR));
+    if (!finalPath)
+        return;
+
+    DWORD got = GetFinalPathNameByHandleW(Handle, finalPath, needed + 1,
+                                           FILE_NAME_NORMALIZED | VOLUME_NAME_NONE);
+    if (got >= relLen && got <= needed) {
+        PCWSTR tail = finalPath + (got - relLen);
+        if (tail[0] == L'\\' && _wcsicmp(tail, RelPath) == 0) {
+            SIZE_T bytes = relLen * sizeof(WCHAR);
+            if (bytes <= openInfo->NormalizedNameSize) {
+                wmemcpy(openInfo->NormalizedName, tail, relLen);
+                openInfo->NormalizedNameSize = (UINT16)bytes;
+            }
+        }
+    }
+    free(finalPath);
+}
+
 NTSTATUS AgyGetFileInfoInternal(HANDLE Handle, const AGY_FILE_CONTEXT *Ctx,
                                 FSP_FSCTL_FILE_INFO *FileInfo)
 {
@@ -372,6 +425,8 @@ static NTSTATUS Create(FSP_FILE_SYSTEM *FileSystem,
         ctx->OpenedFlags = flags;
         *PFileContext = ctx;
         st = AgyGetFileInfoInternal(h, ctx, FileInfo);
+        if (NT_SUCCESS(st))
+            ApplyNormalizedName(h, FileName, FileInfo);
         free(fullPath);
         return st;
     }
@@ -460,6 +515,8 @@ static NTSTATUS Create(FSP_FILE_SYSTEM *FileSystem,
     ctx->OpenedFlags = flags;
     *PFileContext = ctx;
     st = AgyGetFileInfoInternal(h, ctx, FileInfo);
+    if (NT_SUCCESS(st))
+        ApplyNormalizedName(h, FileName, FileInfo);
     free(fullPath);
     return st;
 }
@@ -482,6 +539,7 @@ static NTSTATUS Open(FSP_FILE_SYSTEM *FileSystem,
         ctx->Handle = INVALID_HANDLE_VALUE;
         ctx->IsStatsFile = TRUE;
         PopulateStatsFileInfo(fs, FileInfo);
+        ApplyNormalizedName(INVALID_HANDLE_VALUE, AGY_STATS_VIRTUAL_PATH, FileInfo);
         *PFileContext = ctx;
         return STATUS_SUCCESS;
     }
@@ -573,6 +631,8 @@ static NTSTATUS Open(FSP_FILE_SYSTEM *FileSystem,
 
     *PFileContext = ctx;
     st = AgyGetFileInfoInternal(h, ctx, FileInfo);
+    if (NT_SUCCESS(st))
+        ApplyNormalizedName(h, FileName, FileInfo);
     free(fullPath);
     return st;
 }

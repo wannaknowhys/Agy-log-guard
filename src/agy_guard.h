@@ -21,10 +21,11 @@
 
 typedef struct _AGY_CONFIG {
     PWSTR BackingDir;           /* Heap-allocated, no trailing slash (except drive root) */
-    PWSTR MountPoint;           /* Heap-allocated, no trailing slash (except drive root) */
+    PWSTR MountPoint;           /* Heap-allocated plain Win32 path, no leading \\.\ */
     PWSTR OffloadDir;           /* Heap-allocated, empty string => Mode A */
     BOOL  HasOffload;
     BOOL  DebugLog;
+    int   MountMgrMode;         /* -1 = auto (default), 0 = disabled, 1 = required */
 } AGY_CONFIG;
 
 typedef struct _AGY_STATS {
@@ -64,6 +65,7 @@ typedef struct _AGY_FS {
     AGY_LOG_STATE   *LogTableHead;
     BOOL             HasBackupPrivilege;
     BOOL             HasRestorePrivilege;
+    BOOL             UsingMountMgr;
 } AGY_FS;
 
 typedef struct _AGY_FILE_CONTEXT {
